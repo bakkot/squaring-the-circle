@@ -8,10 +8,20 @@ is then {p in S : f(p) = p + t_i}; moving each piece by its own vector turns the
 square into the disk, no rotations needed.
 
 Finding f is a perfect bipartite matching problem (each square pixel has at most
-k candidate disk pixels). We seed it greedily in translation order (which gives
-the big coherent pieces) and finish with Hopcroft-Karp (whose augmenting paths
-give the shredded, fractal-looking bits). The translation vectors themselves are
-found by hill-climbing on the matching deficiency.
+k candidate disk pixels). Two ways to choose among the many solutions:
+
+  --method flow (default): solve a smooth, fractional version first (an
+    entropy-regularised transport problem with equal-ish piece areas and a pull
+    towards per-piece anchor points, solved by Sinkhorn iterations, plus a
+    neighbour-agreement term), then round it to an exact bijection. Gives
+    coherent, blobby pieces with little dust; see the "Flow method" section.
+  --method greedy: seed greedily in translation order (big coherent pieces),
+    then repair with Hopcroft-Karp, whose augmenting paths give the shredded,
+    often stripy, texture. Closer to the look of the Quanta animation.
+
+Either way the final result is checked to be an exact bijection. The translation
+vectors themselves are found by hill-climbing: first on the matching deficiency,
+then on dust and piece-area balance.
 
 Usage:
   # Search for translations and write out/square.png, out/circle.png, out/both.png
@@ -38,7 +48,7 @@ import sys
 import time
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 from PIL import Image
 
 # Colours roughly matching the animation.
@@ -125,7 +135,8 @@ def _greedy(adj, matchL, matchR):
 
 
 @njit(cache=True)
-def _hopcroft_karp(adj, matchL, matchR):
+def _hopcroft_karp(adj, eo, matchL, matchR):
+    # eo[u] is the order in which vertex u tries its k edges.
     n, k = adj.shape
     INF = 1 << 60
     dist = np.empty(n, np.int64)
@@ -150,7 +161,7 @@ def _hopcroft_karp(adj, matchL, matchR):
             if dist[u] >= found:
                 continue
             for j in range(k):
-                v = adj[u, j]
+                v = adj[u, eo[u, j]]
                 if v < 0:
                     continue
                 w = matchR[v]
@@ -175,7 +186,7 @@ def _hopcroft_karp(adj, matchL, matchR):
                 u = stack[sp]
                 advanced = False
                 while ptr[u] < k:
-                    v = adj[u, ptr[u]]
+                    v = adj[u, eo[u, ptr[u]]]
                     if v < 0:
                         ptr[u] += 1
                         continue
@@ -185,7 +196,7 @@ def _hopcroft_karp(adj, matchL, matchR):
                             # Augment along the stack.
                             for d in range(sp, -1, -1):
                                 uu = stack[d]
-                                vv = adj[uu, ptr[uu]]
+                                vv = adj[uu, eo[uu, ptr[uu]]]
                                 matchL[uu] = vv
                                 matchR[vv] = uu
                             sp = -1
@@ -220,7 +231,8 @@ def match(sq, disk, T, shuffle_seed=None, wrap=False):
     matchR = -np.ones(n, np.int64)
     _greedy(adj, matchL, matchR)
     greedy = matchL.copy()
-    deficiency = _hopcroft_karp(adj, matchL, matchR)
+    eo = np.ascontiguousarray(np.broadcast_to(np.arange(adj.shape[1]), adj.shape))
+    deficiency = _hopcroft_karp(adj, eo, matchL, matchR)
     return deficiency, adj, matchL, sy, sx, greedy
 
 
@@ -237,6 +249,211 @@ def cost(adj, matchL, greedy, balance):
     dust, areas = piece_stats(adj, matchL, greedy)
     imbalance = 0.5 * np.abs(areas - 1 / len(areas)).sum()  # 0 = all equal
     return dust + balance * imbalance
+
+
+# ---------------------------------------------------------------------------
+# Flow method: solve a fractional (entropy-regularised) version, then round.
+#
+# Variables f[x, t] >= 0 say how much of square pixel x moves by T[t]. We ask:
+#   sum_t f[x, t] = 1                 (every square pixel goes somewhere)
+#   sum_t f[y - T[t], t] = 1          (every disk pixel is covered once)
+#   sum_x f[x, t] ~= n / k            (pieces of similar area; soft)
+# and minimise sum f * C - eps * entropy(f), where C[x, t] = |x - a_t|^2 pulls
+# piece t towards an anchor point a_t. The optimum has the form
+#   f[x, t] = exp((u[x] + v[x + T[t]] + w[t] - C[x, t]) / eps)
+# and the potentials u, v, w are found by Sinkhorn iterations (alternately
+# fixing each family of marginals). Small eps gives nearly 0/1 solutions with
+# coherent pieces; a mean-field Potts term (re-solving with a bonus for agreeing
+# with blurred neighbours, on both the square and the disk side) then removes
+# most of the remaining speckle. Finally we round to an exact bijection: greedy
+# in decreasing order of f, then Hopcroft-Karp with each pixel trying its
+# translations in order of f.
+
+
+@njit(parallel=True, cache=True)
+def _sinkhorn(adj, radj, C, eps_list, iters, target, tau, u, v, w):
+    n, k = adj.shape
+    NEG = -1e300
+    nb = 256
+    bmax = np.empty((nb, k))
+    bsum = np.empty((nb, k))
+    for eps in eps_list:
+        for _ in range(iters):
+            for x in prange(n):
+                m = NEG
+                for t in range(k):
+                    y = adj[x, t]
+                    if y >= 0:
+                        m = max(m, (v[y] + w[t] - C[x, t]) / eps)
+                s = 0.0
+                for t in range(k):
+                    y = adj[x, t]
+                    if y >= 0:
+                        s += np.exp((v[y] + w[t] - C[x, t]) / eps - m)
+                u[x] = -eps * (m + np.log(s))
+            if target > 0:
+                # Column log-sum-exps, in blocks so they parallelise.
+                for b in prange(nb):
+                    lo = b * n // nb
+                    hi = (b + 1) * n // nb
+                    for t in range(k):
+                        m = NEG
+                        for x in range(lo, hi):
+                            y = adj[x, t]
+                            if y >= 0:
+                                m = max(m, (u[x] + v[y] - C[x, t]) / eps)
+                        s = 0.0
+                        if m > NEG:
+                            for x in range(lo, hi):
+                                y = adj[x, t]
+                                if y >= 0:
+                                    s += np.exp((u[x] + v[y] - C[x, t]) / eps - m)
+                        bmax[b, t] = m
+                        bsum[b, t] = s
+                for t in range(k):
+                    m = NEG
+                    for b in range(nb):
+                        m = max(m, bmax[b, t])
+                    s = 0.0
+                    for b in range(nb):
+                        if bsum[b, t] > 0:
+                            s += bsum[b, t] * np.exp(bmax[b, t] - m)
+                    # KL-penalised ("unbalanced") update: tau -> inf is a hard constraint.
+                    w[t] = (tau / (tau + eps)) * eps * (np.log(target) - m - np.log(s))
+            for y in prange(n):
+                m = NEG
+                for t in range(k):
+                    x = radj[y, t]
+                    if x >= 0:
+                        m = max(m, (u[x] + w[t] - C[x, t]) / eps)
+                s = 0.0
+                for t in range(k):
+                    x = radj[y, t]
+                    if x >= 0:
+                        s += np.exp((u[x] + w[t] - C[x, t]) / eps - m)
+                v[y] = -eps * (m + np.log(s))
+
+
+@njit(cache=True)
+def _greedy_sorted(adj, order, matchL, matchR):
+    k = adj.shape[1]
+    for e in order:
+        x = e // k
+        y = adj[x, e % k]
+        if y >= 0 and matchL[x] == -1 and matchR[y] == -1:
+            matchL[x] = y
+            matchR[y] = x
+
+
+class FlowOpts:
+    def __init__(self, eps=0.003, smooth=0.02, rounds=6, sigma=0.0025, tau=0.05, anchors="inward",
+                 anchor_dist=0.35, coarse_grid=600, seed=0):
+        self.__dict__.update(locals())
+        del self.__dict__["self"]
+
+
+def _fill_nearest(img, mask):
+    """Extend values defined on mask to the whole image (nearest neighbour)."""
+    from scipy.ndimage import distance_transform_edt
+
+    idx = distance_transform_edt(~mask, return_distances=False, return_indices=True)
+    return img[idx[0], idx[1]]
+
+
+def _flow_level(M, frac, Tf, o, wrap, log, init=None):
+    from scipy.ndimage import gaussian_filter
+
+    sq, disk = make_shapes(M, frac)
+    T = to_pixels(Tf, M)
+    adj, sy, sx = build_adjacency(sq, disk, T, None, wrap)
+    n, k = adj.shape
+    radj = -np.ones((n, k), np.int64)
+    for t in range(k):
+        ok = adj[:, t] >= 0
+        radj[adj[ok, t], t] = np.nonzero(ok)[0]
+
+    # Anchor cost, in units of the square's side.
+    s = np.sqrt(n)
+    c = np.array([sy.mean(), sx.mean()])
+    Ta = np.array(T, float)
+    if o.anchors == "inward":
+        # Pixels that need translation t tend to sit on the side t points away from.
+        norm = np.maximum(np.linalg.norm(Ta, axis=1), 1e-9)[:, None]
+        A = c - o.anchor_dist * s * Ta / norm
+    else:
+        A = c + np.random.default_rng(o.seed).uniform(-o.anchor_dist, o.anchor_dist, (k, 2)) * s
+    P = np.stack([sy, sx], 1).astype(float)
+    C = ((P[:, None, :] - A[None]) ** 2).sum(-1) / s**2
+
+    dy, dx = np.nonzero(disk)  # disk pixel coordinates, in disk-index order
+    if init is None:
+        u, v, w = np.zeros(n), np.zeros(n), np.zeros(k)
+        sched, iters, rounds = np.geomspace(1.0, o.eps, 12), 150, o.rounds
+    else:
+        # Warm start from a coarser level.
+        Mc, (cu, csy, csx), (cv, cdy, cdx), w = init
+        r = Mc / M
+
+        def interp(vals, ys, xs, py, px):
+            img = np.zeros((Mc, Mc))
+            mask = np.zeros((Mc, Mc), bool)
+            img[ys, xs] = vals
+            mask[ys, xs] = True
+            img = _fill_nearest(img, mask)
+            return img[np.clip(np.round(py * r).astype(int), 0, Mc - 1), np.clip(np.round(px * r).astype(int), 0, Mc - 1)]
+
+        u = interp(cu, csy, csx, sy, sx)
+        v = interp(cv, cdy, cdx, dy, dx)
+        w = w.copy()
+        sched, iters, rounds = np.array([o.eps]), 100, 2
+
+    t0 = time.time()
+    _sinkhorn(adj, radj, C, sched, iters, n / k, o.tau, u, v, w)
+    sigma = o.sigma * M
+    Cc = C
+
+    def logf():
+        vy = np.where(adj >= 0, v[np.maximum(adj, 0)], 0.0)
+        return np.where(adj >= 0, (u[:, None] + vy + w[None] - Cc) / o.eps, -np.inf)
+
+    for _ in range(rounds if o.smooth > 0 else 0):
+        f = np.exp(logf())
+        bonus = np.zeros_like(C)
+        for t in range(k):
+            img = np.zeros((M, M))
+            img[sy, sx] = f[:, t]
+            bonus[:, t] += gaussian_filter(img, sigma)[sy, sx]
+            ok = adj[:, t] >= 0
+            ty, tx = dy[adj[ok, t]], dx[adj[ok, t]]
+            img = np.zeros((M, M))
+            img[ty, tx] = f[ok, t]
+            bonus[ok, t] += gaussian_filter(img, sigma)[ty, tx]
+        Cc = C - o.smooth * bonus
+        _sinkhorn(adj, radj, Cc, np.array([o.eps]), iters, n / k, o.tau, u, v, w)
+    lf = logf()
+    f = np.exp(lf)
+    log(f"  [flow M={M}] {time.time() - t0:.1f}s; mean row-sum error {np.abs(f.sum(1) - 1).mean():.4f}, "
+        f"{(f.max(1) > 0.9).mean():.0%} of pixels decided")
+    state = (M, (u, sy, sx), (v, dy, dx), w)
+    return sq, disk, adj, sy, sx, lf, state
+
+
+def flow_match(M, frac, Tf, o, wrap, log):
+    init = None
+    if M > o.coarse_grid:
+        *_, init = _flow_level(o.coarse_grid, frac, Tf, o, wrap, log)
+    sq, disk, adj, sy, sx, lf, _ = _flow_level(M, frac, Tf, o, wrap, log, init)
+    n, k = adj.shape
+    flat = lf.ravel()
+    order = np.argsort(-flat, kind="stable")
+    order = order[np.isfinite(flat[order])]
+    matchL = -np.ones(n, np.int64)
+    matchR = -np.ones(n, np.int64)
+    _greedy_sorted(adj, order, matchL, matchR)
+    greedy = matchL.copy()
+    eo = np.ascontiguousarray(np.argsort(-lf, axis=1))
+    deficiency = _hopcroft_karp(adj, eo, matchL, matchR)
+    return sq, disk, (deficiency, adj, matchL, sy, sx, greedy)
 
 
 # ---------------------------------------------------------------------------
@@ -365,7 +582,7 @@ def smoothstep(f):
     return f * f * (3 - 2 * f)
 
 
-def animate(lay, rgb, bgc, scale, path, fps, move_time, log, gray="#8c8c8c", hole="#1c1c1c", ghost="#161616"):
+def animate(lay, rgb, bgc, scale, path, fps, move_time, log, order=None, gray="#8c8c8c", hole="#1c1c1c", ghost="#161616"):
     """Lift each piece out of the (grey) square in turn, light it up, and slide it
     into place in the disk; finally re-colour the square to show where every
     piece came from."""
@@ -418,7 +635,7 @@ def animate(lay, rgb, bgc, scale, path, fps, move_time, log, gray="#8c8c8c", hol
 
     sec = lambda t: max(1, int(round(t * fps)))
     emit(count=sec(0.6))
-    for i in range(k):
+    for step, i in enumerate(range(k) if order is None else order):
         n = sec(0.35)
         for j in range(n):  # light the piece up in place
             f = (j + 1) / n
@@ -430,7 +647,7 @@ def animate(lay, rgb, bgc, scale, path, fps, move_time, log, gray="#8c8c8c", hol
             emit(i, j / n)
         lut[k + i] = rgbf[i]
         emit(count=sec(0.15))
-        log(f"  animated piece {i + 1}/{k}")
+        log(f"  animated piece {step + 1}/{k}")
     emit(count=sec(0.5))
     n = sec(0.8)
     for j in range(n):  # reveal where every piece came from
@@ -463,7 +680,20 @@ def main():
                     help="when optimising, weight of piece-area evenness vs. less dust (0 = only reduce dust)")
     ap.add_argument("--optimise", type=int, default=300, metavar="ITERS",
                     help="hill-climbing iterations spent improving an exact solution (0 = take the first one)")
-    ap.add_argument("--scan-order", action="store_true", help="process pixels in scan order (streaky texture)")
+    ap.add_argument("--method", choices=["flow", "greedy"], default="flow",
+                    help="flow: solve a smooth fractional version and round it (coherent pieces, little dust); "
+                         "greedy: greedy + Hopcroft-Karp repair (closer to the Quanta look, dustier)")
+    ap.add_argument("--eps", type=float, default=0.003,
+                    help="flow: entropy regularisation; smaller = sharper, more decided pieces (slower)")
+    ap.add_argument("--smooth", type=float, default=0.02,
+                    help="flow: strength of the neighbour-agreement term (0 = off: grainier; larger = blobbier)")
+    ap.add_argument("--smooth-radius", type=float, default=0.0025,
+                    help="flow: blur radius for neighbour agreement, as a fraction of the grid")
+    ap.add_argument("--area-strength", type=float, default=0.05,
+                    help="flow: how hard to push piece areas towards equal (soft constraint)")
+    ap.add_argument("--anchors", choices=["inward", "random"], default="inward",
+                    help="flow: where each piece is pulled towards")
+    ap.add_argument("--scan-order", action="store_true", help="greedy: process pixels in scan order (streaky texture)")
     ap.add_argument("--scale", type=int, default=1, help="nearest-neighbour upscale factor for the output")
     ap.add_argument("--pad", type=int, default=None, help="margin in grid pixels (default: 4%% of grid)")
     ap.add_argument("--bg", default="#000000")
@@ -490,10 +720,15 @@ def main():
         Tf = find_translations(M, frac, k, args.seed, log, wrap, args.search_grid, args.balance, args.optimise)
     if len(colors) < k:
         raise SystemExit(f"need at least {k} colours")
-    sq, disk = make_shapes(M, frac)
     T = to_pixels(Tf, M)
-
-    deficiency, adj, matchL, sy, sx, greedy = match(sq, disk, T, None if args.scan_order else args.seed, wrap)
+    if args.method == "flow":
+        opts = FlowOpts(eps=args.eps, smooth=args.smooth, sigma=args.smooth_radius, tau=args.area_strength,
+                        anchors=args.anchors, seed=args.seed)
+        sq, disk, res = flow_match(M, frac, Tf, opts, wrap, log)
+    else:
+        sq, disk = make_shapes(M, frac)
+        res = match(sq, disk, T, None if args.scan_order else args.seed, wrap)
+    deficiency, adj, matchL, sy, sx, greedy = res
     if deficiency:
         raise SystemExit(f"these translations leave {deficiency} pixels unmatched at grid {M}")
     # Independent check: every square pixel moves by one of the T, and the images
@@ -509,16 +744,12 @@ def main():
     assert (hits[disk] == 1).all() and hits[~disk].sum() == 0, "not a bijection onto the disk!"
     log(f"verified exact {k}-piece decomposition of {len(sy)} pixels ({time.time() - t0:.1f}s)")
     dust, areas = piece_stats(adj, matchL, greedy)
-    log(f"dust {dust:.3f}, piece areas " + " ".join(f"{a:.2f}" for a in sorted(areas, reverse=True)))
+    log(f"dust (pixels moved by the repair step) {dust:.3f}, piece areas " + " ".join(f"{a:.2f}" for a in sorted(areas, reverse=True)))
     log("translations (fractions of grid): " + json.dumps([[round(a, 6), round(b, 6)] for a, b in Tf]))
 
-    # Relabel pieces largest-first, so colours and animation order follow area
-    # (the order above is the greedy priority, needed to reproduce the result).
-    rank = np.argsort(-areas, kind="stable")
-    relabel = np.empty(k, np.int64)
-    relabel[rank] = np.arange(k)
-    which = relabel[which]
-    T = [T[r] for r in rank]
+    # Colours follow the translation order (stable across resolutions); the
+    # animation moves the largest pieces first.
+    anim_order = np.argsort(-areas, kind="stable")
 
     pad = args.pad if args.pad is not None else max(1, M // 25)
     lay = layout(M, sq, disk, sy, sx, which, T, pad)
@@ -533,7 +764,7 @@ def main():
         if d:
             os.makedirs(d, exist_ok=True)
         t1 = time.time()
-        n, W, H = animate(lay, rgb, bgc, args.scale, args.animate, args.fps, args.move_time, log)
+        n, W, H = animate(lay, rgb, bgc, args.scale, args.animate, args.fps, args.move_time, log, anim_order)
         log(f"wrote {n} frames at {W}x{H} in {time.time() - t1:.1f}s")
         print(args.animate)
 
