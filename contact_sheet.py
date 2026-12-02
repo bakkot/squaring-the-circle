@@ -1,4 +1,4 @@
-"""Tile the *_both.png images in a directory into one labelled contact sheet.
+"""Tile *_both.png images into labelled contact sheets.
 
   uv run python contact_sheet.py out/seeds            # -> out/seeds/contact_sheet.png
 """
@@ -9,25 +9,35 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-d = Path(sys.argv[1])
-cols = int(sys.argv[2]) if len(sys.argv) > 2 else 3
-width = 800
-files = sorted(d.glob("*both.png"), key=lambda p: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p.name)])
-if not files:
-    raise SystemExit(f"no *both.png files in {d}")
-first = Image.open(files[0])
-h = width * first.height // first.width
-rows = (len(files) + cols - 1) // cols
-sheet = Image.new("RGB", (cols * width, rows * h), "black")
-draw = ImageDraw.Draw(sheet)
-try:
-    font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 28)
-except OSError:
-    font = ImageFont.load_default()
-for i, f in enumerate(files):
-    x, y = (i % cols) * width, (i // cols) * h
-    sheet.paste(Image.open(f).resize((width, h), Image.BOX), (x, y))
-    draw.text((x + 12, y + 6), f.name.removesuffix("both.png").rstrip("_"), fill="white", font=font)
-out = d / "contact_sheet.png"
-sheet.save(out)
-print(out)
+
+def natural_key(p):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", Path(p).name)]
+
+
+def make_sheet(files, out, cols=3, width=800, labels=None):
+    files = list(files)
+    first = Image.open(files[0])
+    h = width * first.height // first.width
+    rows = (len(files) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * width, rows * h), "black")
+    draw = ImageDraw.Draw(sheet)
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 28)
+    except OSError:
+        font = ImageFont.load_default()
+    for i, f in enumerate(files):
+        x, y = (i % cols) * width, (i // cols) * h
+        sheet.paste(Image.open(f).resize((width, h), Image.BOX), (x, y))
+        label = labels[i] if labels else Path(f).name.removesuffix("both.png").rstrip("_")
+        draw.text((x + 12, y + 6), label, fill="white", font=font)
+    sheet.save(out)
+    return out
+
+
+if __name__ == "__main__":
+    d = Path(sys.argv[1])
+    cols = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+    files = sorted(d.glob("*both.png"), key=natural_key)
+    if not files:
+        raise SystemExit(f"no *both.png files in {d}")
+    print(make_sheet(files, d / "contact_sheet.png", cols))

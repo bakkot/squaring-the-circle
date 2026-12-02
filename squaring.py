@@ -32,6 +32,12 @@ Usage:
   uv run python squaring.py --grid 3000 --translations '[[-0.056451,-0.023002], ...]' \\
       --scale 2 --animate out/anim.mp4
 
+  # Or straight from a saved log, e.g. one written by batch.py
+  uv run python squaring.py --grid 3000 --from-log out/batch/seed7.log --animate out/seed7.mp4
+
+  # Run many seeds and browse contact sheets (see batch.py --help)
+  uv run python batch.py 1-100
+
   --grid sets the detail (pixel count of the underlying grid); --scale enlarges
   the output with nearest-neighbour scaling, so images can be arbitrarily large
   and stay crisp. Translations are stored as fractions of the grid, so a set found
@@ -676,6 +682,8 @@ def main():
     ap.add_argument("--search-grid", type=int, default=200,
                     help="grid used for the initial hill-climb (then refined by doubling up to --grid)")
     ap.add_argument("--translations", help="JSON list of [dy, dx] pairs as fractions of the grid; skips the search")
+    ap.add_argument("--from-log", metavar="PATH",
+                    help="take the translations from the log (stderr) of an earlier run, e.g. out/batch/seed7.log")
     ap.add_argument("--balance", type=float, default=1.0,
                     help="when optimising, weight of piece-area evenness vs. less dust (0 = only reduce dust)")
     ap.add_argument("--optimise", type=int, default=300, metavar="ITERS",
@@ -711,6 +719,11 @@ def main():
     colors = args.colors.split(",") if args.colors else PALETTE
 
     t0 = time.time()
+    if args.from_log:
+        lines = [l for l in open(args.from_log) if l.startswith("translations (fractions of grid):")]
+        if not lines:
+            raise SystemExit(f"no translations line in {args.from_log}")
+        args.translations = lines[-1].split(":", 1)[1]
     if args.translations:
         Tf = json.loads(args.translations)
         k = len(Tf)
