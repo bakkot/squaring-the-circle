@@ -1,6 +1,7 @@
 """Pixelated "circle squaring" by translations, in the style of the Quanta animation.
 
-Setup: a discrete torus Z_M x Z_M containing a square S and a disk D with exactly
+Setup: a pixel grid (by default a window on the plane; with --torus, a torus
+Z_M x Z_M, as in the real proofs) containing a square S and a disk D with exactly
 the same number of pixels. We look for k translation vectors t_1..t_k and a
 bijection f: S -> D such that f(p) - p is always one of the t_i (mod M). Piece i
 is then {p in S : f(p) = p + t_i}; moving each piece by its own vector turns the
@@ -11,11 +12,28 @@ k candidate disk pixels). We seed it greedily in translation order (which gives
 the big coherent pieces) and finish with Hopcroft-Karp (whose augmenting paths
 give the shredded, fractal-looking bits). The translation vectors themselves are
 found by hill-climbing on the matching deficiency.
+
+Usage:
+  # Search for translations and write out/square.png, out/circle.png, out/both.png
+  uv run python squaring.py --grid 1200 --seed 3
+
+  # Re-use the translations printed by an earlier run (skips the search), at a
+  # finer grid, upscaled 2x, plus the animation
+  uv run python squaring.py --grid 3000 --translations '[[-0.056451,-0.023002], ...]' \\
+      --scale 2 --animate out/anim.mp4
+
+  --grid sets the detail (pixel count of the underlying grid); --scale enlarges
+  the output with nearest-neighbour scaling, so images can be arbitrarily large
+  and stay crisp. Translations are stored as fractions of the grid, so a set found
+  at one --grid generally still works at another (the script verifies this, and
+  says so if not). If the search fails, try another --seed or --frac, or more
+  --pieces. --animate writes an H.264 video and needs ffmpeg on the PATH.
 """
 
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -65,8 +83,11 @@ def make_shapes(M, frac):
     return sq, disk.reshape(M, M)
 
 
-def build_adjacency(sq, disk, T, shuffle_seed=None):
+def build_adjacency(sq, disk, T, shuffle_seed=None, wrap=False):
     """adj[i, j] = index of disk pixel reached from square pixel i by T[j], or -1.
+
+    With wrap=False the grid is just a window onto the plane: translations that
+    leave the grid are disallowed. With wrap=True the grid is a torus.
 
     With shuffle_seed, square pixels are numbered in random order; this changes
     the order augmenting paths are explored in, giving isotropic "noise" instead
@@ -80,7 +101,10 @@ def build_adjacency(sq, disk, T, shuffle_seed=None):
         sy, sx = sy[perm], sx[perm]
     adj = np.empty((len(sy), len(T)), np.int64)
     for j, (ty, tx) in enumerate(T):
-        adj[:, j] = did[(sy + ty) % M, (sx + tx) % M]
+        y, x = sy + ty, sx + tx
+        adj[:, j] = did[y % M, x % M]
+        if not wrap:
+            adj[(y < 0) | (y >= M) | (x < 0) | (x >= M), j] = -1
     return adj, sy, sx
 
 
@@ -189,8 +213,8 @@ def _hopcroft_karp(adj, matchL, matchR):
     return unmatched
 
 
-def match(sq, disk, T, shuffle_seed=None):
-    adj, sy, sx = build_adjacency(sq, disk, T, shuffle_seed)
+def match(sq, disk, T, shuffle_seed=None, wrap=False):
+    adj, sy, sx = build_adjacency(sq, disk, T, shuffle_seed, wrap)
     n = adj.shape[0]
     matchL = -np.ones(n, np.int64)
     matchR = -np.ones(n, np.int64)
@@ -207,9 +231,9 @@ def to_pixels(Tf, M):
     return [(int(round(a * M)), int(round(b * M))) for a, b in Tf]
 
 
-def hill_climb(M, frac, Tf, rng, iters, step_frac, log, label):
+def hill_climb(M, frac, Tf, rng, iters, step_frac, log, label, wrap):
     sq, disk = make_shapes(M, frac)
-    cur = match(sq, disk, to_pixels(Tf, M))[0]
+    cur = match(sq, disk, to_pixels(Tf, M), wrap=wrap)[0]
     log(f"  [{label} M={M}] start deficiency {cur}")
     for it in range(iters):
         if cur == 0:
@@ -219,7 +243,7 @@ def hill_climb(M, frac, Tf, rng, iters, step_frac, log, label):
         step = step_frac * rng.random()
         T2[i][0] += rng.uniform(-step, step)
         T2[i][1] += rng.uniform(-step, step)
-        d = match(sq, disk, to_pixels(T2, M))[0]
+        d = match(sq, disk, to_pixels(T2, M), wrap=wrap)[0]
         if d <= cur:
             if d < cur:
                 log(f"  [{label} M={M}] iter {it}: deficiency {d}")
@@ -227,11 +251,14 @@ def hill_climb(M, frac, Tf, rng, iters, step_frac, log, label):
     return Tf, cur
 
 
-def find_translations(M, frac, k, seed, log, search_M=200, max_restarts=50):
+def find_translations(M, frac, k, seed, log, wrap, search_M=200, max_restarts=50):
+    search_M = min(search_M, M)
     rng = np.random.default_rng(seed)
+    # In the plane the shapes share a centre, so only short translations are useful.
+    r0, step0 = (0.5, 0.15) if wrap else (0.15, 0.05)
     for restart in range(max_restarts):
-        Tf = rng.uniform(-0.5, 0.5, size=(k, 2)).tolist()
-        Tf, d = hill_climb(search_M, frac, Tf, rng, 400, 0.15, log, f"search #{restart}")
+        Tf = rng.uniform(-r0, r0, size=(k, 2)).tolist()
+        Tf, d = hill_climb(search_M, frac, Tf, rng, 400, step0, log, f"search #{restart}", wrap)
         if d != 0:
             continue
         # Scale up, refining with small steps at successively finer grids.
@@ -239,7 +266,7 @@ def find_translations(M, frac, k, seed, log, search_M=200, max_restarts=50):
         res = search_M
         while res < M:
             res = min(M, res * 2)
-            Tf, d = hill_climb(res, frac, Tf, rng, 200, 4.0 / res, log, "refine")
+            Tf, d = hill_climb(res, frac, Tf, rng, 200, 4.0 / res, log, "refine", wrap)
             if d != 0:
                 ok = False
                 break
@@ -249,57 +276,140 @@ def find_translations(M, frac, k, seed, log, search_M=200, max_restarts=50):
 
 
 # ---------------------------------------------------------------------------
-# Rendering
+# Layout and rendering
+#
+# Everything is drawn on one "both" canvas (square on the left, disk on the
+# right) described by a label image: label i (< k) is piece i where it sits in
+# the square, k + i is piece i where it lands in the disk, 2k is background.
+# A frame is then just a colour lookup table applied to the labels, plus any
+# pieces in flight pasted on top.
 
 
-def render(M, sq, disk, sy, sx, adj, matchL, T, colors, bg, scale, pad, outdir, prefix):
+def layout(M, sq, disk, sy, sx, which, T, pad):
     k = len(T)
-    rgb = np.array([hex_rgb(c) for c in colors[:k]], np.uint8)
-    bgc = np.array(hex_rgb(bg), np.uint8)
+    Ta = np.array(T)
+    dy = (sy + Ta[which, 0]) % M
+    dx = (sx + Ta[which, 1]) % M
 
-    # Which translation each square pixel uses.
-    which = np.argmax(adj == matchL[:, None], axis=1)
+    def bbox(mask):
+        r = np.nonzero(mask.any(axis=1))[0]
+        c = np.nonzero(mask.any(axis=0))[0]
+        return r[0], c[0], r[-1] - r[0] + 1, c[-1] - c[0] + 1
 
-    o = int(np.argmax(sq.any(axis=1)))
-    s = int(sq.any(axis=1).sum())
-    sq_img = np.empty((s, s, 3), np.uint8)
-    sq_img[sy - o, sx - o] = rgb[which]
+    s0y, s0x, sh, sw = bbox(sq)
+    d0y, d0x, dh, dw = bbox(disk)
+    side = max(sh, sw, dh, dw) + 2 * pad
+    side += side % 2  # keep video dimensions even
+    # Offsets from grid coordinates to canvas coordinates.
+    src = np.stack([sy + (side - sh) // 2 - s0y, sx + (side - sw) // 2 - s0x], axis=1)
+    dst = np.stack([dy + (side - dh) // 2 - d0y, dx + (side - dw) // 2 - d0x + side], axis=1)
 
-    ty = np.array([T[j][0] for j in which])
-    tx = np.array([T[j][1] for j in which])
-    dy = (sy + ty) % M
-    dx = (sx + tx) % M
-    rows = np.nonzero(disk.any(axis=1))[0]
-    cols = np.nonzero(disk.any(axis=0))[0]
-    y0, y1, x0, x1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
-    dk_img = np.empty((y1 - y0, x1 - x0, 3), np.uint8)
-    dk_img[:] = bgc
-    dk_img[dy - y0, dx - x0] = rgb[which]
+    lab = np.full((side, 2 * side), 2 * k, np.int16)
+    lab[src[:, 0], src[:, 1]] = which
+    lab[dst[:, 0], dst[:, 1]] = k + which
+    return dict(k=k, side=side, lab=lab, src=src, dst=dst, which=which)
 
-    # Pad both to a common square canvas.
-    side = max(sq_img.shape[0], dk_img.shape[0]) + 2 * pad
 
-    def canvas(img):
-        c = np.empty((side, side, 3), np.uint8)
-        c[:] = bgc
-        oy = (side - img.shape[0]) // 2
-        ox = (side - img.shape[1]) // 2
-        c[oy : oy + img.shape[0], ox : ox + img.shape[1]] = img
-        return c
+def upscale(a, scale):
+    if scale == 1:
+        return a
+    return np.repeat(np.repeat(a, scale, axis=0), scale, axis=1)
 
-    before = canvas(sq_img)
-    after = canvas(dk_img)
-    both = np.concatenate([before, after], axis=1)
 
-    def save(arr, name):
-        im = Image.fromarray(arr)
-        if scale != 1:
-            im = im.resize((arr.shape[1] * scale, arr.shape[0] * scale), Image.NEAREST)
+def render_pngs(lay, rgb, bgc, scale, outdir, prefix):
+    k, side = lay["k"], lay["side"]
+    lut = np.concatenate([rgb, rgb, bgc[None]])
+    both = lut[upscale(lay["lab"], scale)]
+    w = side * scale
+    paths = []
+    for name, arr in [("square", both[:, :w]), ("circle", both[:, w:]), ("both", both)]:
         path = os.path.join(outdir, f"{prefix}{name}.png")
-        im.save(path, optimize=False)
-        return path
+        Image.fromarray(np.ascontiguousarray(arr)).save(path)
+        paths.append(path)
+    return paths
 
-    return [save(before, "square"), save(after, "circle"), save(both, "both")]
+
+def smoothstep(f):
+    return f * f * (3 - 2 * f)
+
+
+def animate(lay, rgb, bgc, scale, path, fps, move_time, log, gray="#8c8c8c", hole="#1c1c1c", ghost="#161616"):
+    """Lift each piece out of the (grey) square in turn, light it up, and slide it
+    into place in the disk; finally re-colour the square to show where every
+    piece came from."""
+    k = lay["k"]
+    lab = upscale(lay["lab"], scale)
+    H, W = lab.shape
+    gray, hole, ghost = (np.array(hex_rgb(c), np.float64) for c in (gray, hole, ghost))
+
+    # Sprites: each piece's pixels grouped by on-screen displacement (one group
+    # in the plane; up to four on a torus, where pieces wrap around).
+    sprites = [[] for _ in range(k)]
+    src, disp = lay["src"], lay["dst"] - lay["src"]
+    for i in range(k):
+        sel = lay["which"] == i
+        if not sel.any():
+            continue
+        d_i, s_i = disp[sel], src[sel]
+        for d in np.unique(d_i, axis=0):
+            pts = s_i[(d_i == d).all(axis=1)]
+            y0, x0 = pts.min(axis=0)
+            h, w = pts.max(axis=0) - (y0, x0) + 1
+            m = np.zeros((h, w), bool)
+            m[pts[:, 0] - y0, pts[:, 1] - x0] = True
+            sprites[i].append((y0 * scale, x0 * scale, upscale(m, scale), d * scale))
+
+    lut = np.zeros((2 * k + 1, 3), np.float64)
+    lut[:k] = gray
+    lut[k : 2 * k] = ghost
+    lut[2 * k] = bgc
+    rgbf = rgb.astype(np.float64)
+
+    enc = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "medium", "-movflags", "+faststart"]
+    cmd = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+           "-r", str(fps), "-i", "-", *enc, path]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    nframes = 0
+
+    def emit(moving=None, f=0.0, count=1):
+        nonlocal nframes
+        frame = lut.round().astype(np.uint8)[lab]
+        if moving is not None:
+            e = smoothstep(f)
+            for y0, x0, m, d in sprites[moving]:
+                oy, ox = int(round(y0 + d[0] * e)), int(round(x0 + d[1] * e))
+                frame[oy : oy + m.shape[0], ox : ox + m.shape[1]][m] = rgb[moving]
+        data = frame.tobytes()
+        for _ in range(count):
+            proc.stdin.write(data)
+        nframes += count
+
+    sec = lambda t: max(1, int(round(t * fps)))
+    emit(count=sec(0.6))
+    for i in range(k):
+        n = sec(0.35)
+        for j in range(n):  # light the piece up in place
+            f = (j + 1) / n
+            lut[i] = gray * (1 - f) + rgbf[i] * f
+            emit()
+        lut[i] = hole
+        n = sec(move_time)
+        for j in range(n + 1):  # slide it over
+            emit(i, j / n)
+        lut[k + i] = rgbf[i]
+        emit(count=sec(0.15))
+        log(f"  animated piece {i + 1}/{k}")
+    emit(count=sec(0.5))
+    n = sec(0.8)
+    for j in range(n):  # reveal where every piece came from
+        f = smoothstep((j + 1) / n)
+        lut[:k] = hole * (1 - f) + rgbf * f
+        emit()
+    emit(count=sec(2.5))
+    proc.stdin.close()
+    if proc.wait() != 0:
+        raise SystemExit("ffmpeg failed")
+    return nframes, W, H
 
 
 # ---------------------------------------------------------------------------
@@ -307,34 +417,44 @@ def render(M, sq, disk, sy, sx, adj, matchL, T, colors, bg, scale, pad, outdir, 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--grid", type=int, default=800, help="torus resolution M (the pixel grid; detail level)")
-    ap.add_argument("--frac", type=float, default=0.5, help="square side as a fraction of the torus side")
+    ap.add_argument("--grid", type=int, default=800, help="working grid resolution M (the pixel grid; detail level)")
+    ap.add_argument("--frac", type=float, default=0.5, help="square side as a fraction of the grid side")
     ap.add_argument("--pieces", type=int, default=6, help="number of pieces / translations")
+    ap.add_argument("--torus", action="store_true",
+                    help="let translations wrap around the grid (a torus, as in the actual proofs); "
+                         "pieces then don't move rigidly on screen")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--search-grid", type=int, default=200,
+                    help="grid used for the initial hill-climb (then refined by doubling up to --grid)")
     ap.add_argument("--translations", help="JSON list of [dy, dx] pairs as fractions of the grid; skips the search")
     ap.add_argument("--keep-order", action="store_true", help="don't reorder translations by greedy piece size")
     ap.add_argument("--scan-order", action="store_true", help="process pixels in scan order (streaky texture)")
-    ap.add_argument("--scale", type=int, default=1, help="nearest-neighbour upscale factor for the output PNGs")
+    ap.add_argument("--scale", type=int, default=1, help="nearest-neighbour upscale factor for the output")
     ap.add_argument("--pad", type=int, default=None, help="margin in grid pixels (default: 4%% of grid)")
     ap.add_argument("--bg", default="#000000")
     ap.add_argument("--colors", help="comma-separated hex colours, one per piece")
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--prefix", default="")
+    ap.add_argument("--no-png", action="store_true", help="skip the still images")
+    ap.add_argument("--animate", metavar="PATH", help="also write an animation (e.g. out/anim.mp4, via ffmpeg)")
+    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--move-time", type=float, default=1.1, help="seconds each piece takes to slide over")
     args = ap.parse_args()
 
     log = lambda msg: print(msg, file=sys.stderr, flush=True)
-    M, frac, k = args.grid, args.frac, args.pieces
+    M, frac, k, wrap = args.grid, args.frac, args.pieces, args.torus
     colors = args.colors.split(",") if args.colors else PALETTE
-    if len(colors) < k:
-        raise SystemExit(f"need at least {k} colours")
 
     t0 = time.time()
     if args.translations:
         Tf = json.loads(args.translations)
         k = len(Tf)
     else:
-        log(f"searching for {k} translations (grid {M}, frac {frac}, seed {args.seed})...")
-        Tf = find_translations(M, frac, k, args.seed, log)
+        log(f"searching for {k} translations (grid {M}, frac {frac}, seed {args.seed}, "
+            f"{'torus' if wrap else 'plane'})...")
+        Tf = find_translations(M, frac, k, args.seed, log, wrap, args.search_grid)
+    if len(colors) < k:
+        raise SystemExit(f"need at least {k} colours")
     sq, disk = make_shapes(M, frac)
     if not args.keep_order:
         # Biggest overlap first, so the first colour gets the largest coherent piece.
@@ -344,25 +464,39 @@ def main():
         Tf = sorted(Tf, key=overlap, reverse=True)
     T = to_pixels(Tf, M)
 
-    deficiency, adj, matchL, sy, sx = match(sq, disk, T, None if args.scan_order else args.seed)
+    deficiency, adj, matchL, sy, sx = match(sq, disk, T, None if args.scan_order else args.seed, wrap)
     if deficiency:
         raise SystemExit(f"these translations leave {deficiency} pixels unmatched at grid {M}")
     # Independent check: every square pixel moves by one of the T, and the images
     # tile the disk exactly once.
     which = np.argmax(adj == matchL[:, None], axis=1)
     Ta = np.array(T)
+    y, x = sy + Ta[which, 0], sx + Ta[which, 1]
+    if not wrap:
+        assert ((y >= 0) & (y < M) & (x >= 0) & (x < M)).all()
     hits = np.zeros((M, M), np.int64)
-    np.add.at(hits, ((sy + Ta[which, 0]) % M, (sx + Ta[which, 1]) % M), 1)
+    np.add.at(hits, (y % M, x % M), 1)
     assert (adj[np.arange(len(sy)), which] == matchL).all()
     assert (hits[disk] == 1).all() and hits[~disk].sum() == 0, "not a bijection onto the disk!"
     log(f"verified exact {k}-piece decomposition of {len(sy)} pixels ({time.time() - t0:.1f}s)")
     log("translations (fractions of grid): " + json.dumps([[round(a, 6), round(b, 6)] for a, b in Tf]))
 
-    os.makedirs(args.outdir, exist_ok=True)
     pad = args.pad if args.pad is not None else max(1, M // 25)
-    paths = render(M, sq, disk, sy, sx, adj, matchL, T, colors, args.bg, args.scale, pad, args.outdir, args.prefix)
-    for p in paths:
-        print(p)
+    lay = layout(M, sq, disk, sy, sx, which, T, pad)
+    rgb = np.array([hex_rgb(c) for c in colors[:k]], np.uint8)
+    bgc = np.array(hex_rgb(args.bg), np.uint8)
+    if not args.no_png:
+        os.makedirs(args.outdir, exist_ok=True)
+        for p in render_pngs(lay, rgb, bgc, args.scale, args.outdir, args.prefix):
+            print(p)
+    if args.animate:
+        d = os.path.dirname(args.animate)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        t1 = time.time()
+        n, W, H = animate(lay, rgb, bgc, args.scale, args.animate, args.fps, args.move_time, log)
+        log(f"wrote {n} frames at {W}x{H} in {time.time() - t1:.1f}s")
+        print(args.animate)
 
 
 if __name__ == "__main__":
