@@ -701,6 +701,10 @@ def main():
                     help="flow: how hard to push piece areas towards equal (soft constraint)")
     ap.add_argument("--anchors", choices=["inward", "random"], default="inward",
                     help="flow: where each piece is pulled towards")
+    ap.add_argument("--max-dust", type=float, default=0.08,
+                    help="flow: if the result's dust is above this (often stripy), search for new "
+                         "translations and try again (only when not given --translations/--from-log)")
+    ap.add_argument("--max-attempts", type=int, default=5, help="limit for --max-dust retries")
     ap.add_argument("--scan-order", action="store_true", help="greedy: process pixels in scan order (streaky texture)")
     ap.add_argument("--scale", type=int, default=1, help="nearest-neighbour upscale factor for the output")
     ap.add_argument("--pad", type=int, default=None, help="margin in grid pixels (default: 4%% of grid)")
@@ -724,23 +728,43 @@ def main():
         if not lines:
             raise SystemExit(f"no translations line in {args.from_log}")
         args.translations = lines[-1].split(":", 1)[1]
-    if args.translations:
+    given = args.translations is not None
+    if given:
         Tf = json.loads(args.translations)
         k = len(Tf)
-    else:
-        log(f"searching for {k} translations (grid {M}, frac {frac}, seed {args.seed}, "
-            f"{'torus' if wrap else 'plane'})...")
-        Tf = find_translations(M, frac, k, args.seed, log, wrap, args.search_grid, args.balance, args.optimise)
     if len(colors) < k:
         raise SystemExit(f"need at least {k} colours")
-    T = to_pixels(Tf, M)
-    if args.method == "flow":
-        opts = FlowOpts(eps=args.eps, smooth=args.smooth, sigma=args.smooth_radius, tau=args.area_strength,
-                        anchors=args.anchors, seed=args.seed)
-        sq, disk, res = flow_match(M, frac, Tf, opts, wrap, log)
-    else:
+
+    def solve(Tf):
+        if args.method == "flow":
+            opts = FlowOpts(eps=args.eps, smooth=args.smooth, sigma=args.smooth_radius, tau=args.area_strength,
+                            anchors=args.anchors, seed=args.seed)
+            return flow_match(M, frac, Tf, opts, wrap, log)
         sq, disk = make_shapes(M, frac)
-        res = match(sq, disk, T, None if args.scan_order else args.seed, wrap)
+        return sq, disk, match(sq, disk, to_pixels(Tf, M), None if args.scan_order else args.seed, wrap)
+
+    # High-dust flow results tend to be stripy; when we chose the translations
+    # ourselves, reject those and search again (deterministically re-seeded).
+    retry = not given and args.method == "flow" and args.max_dust < 1
+    best = None
+    for attempt in range(args.max_attempts if retry else 1):
+        if not given:
+            search_seed = args.seed + 1_000_003 * attempt
+            log(f"searching for {k} translations (grid {M}, frac {frac}, seed {args.seed}"
+                + (f", attempt {attempt + 1}" if attempt else "") + f", {'torus' if wrap else 'plane'})...")
+            Tf = find_translations(M, frac, k, search_seed, log, wrap, args.search_grid, args.balance, args.optimise)
+        sq, disk, res = solve(Tf)
+        d = piece_stats(res[1], res[2], res[5])[0]
+        if best is None or d < best[0]:
+            best = (d, Tf, sq, disk, res)
+        if not retry or d <= args.max_dust:
+            break
+        log(f"  dust {d:.3f} > --max-dust {args.max_dust}; retrying with a new search")
+    else:
+        if retry:
+            log(f"  no attempt reached --max-dust {args.max_dust}; keeping the best (dust {best[0]:.3f})")
+    _, Tf, sq, disk, res = best
+    T = to_pixels(Tf, M)
     deficiency, adj, matchL, sy, sx, greedy = res
     if deficiency:
         raise SystemExit(f"these translations leave {deficiency} pixels unmatched at grid {M}")

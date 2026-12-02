@@ -6,7 +6,7 @@
 
 Anything after "--" is passed through to squaring.py. For each seed this writes
 seed<N>_{square,circle,both}.png and seed<N>.log; then sheet<i>.png (12 seeds
-per sheet) and summary.tsv (dust, piece areas). Seeds whose outputs already
+per sheet) and summary.tsv (dust, piece areas), both sorted least dusty first. Seeds whose outputs already
 exist are skipped, so you can extend a range or rerun after an interruption.
 To re-render a favourite bigger, or animate it:
 
@@ -82,17 +82,20 @@ def main():
         m = re.search(r"dust[^\d]*([\d.]+), piece areas ([\d. ]+)", text)
         if m and (out / f"{logf.stem}_both.png").exists():
             rows.append((int(re.search(r"\d+", logf.name).group()), float(m.group(1)), m.group(2).strip()))
+    rows.sort(key=lambda r: (r[1], r[0]))  # least dusty first
     with open(out / "summary.tsv", "w") as f:
         f.write("seed\tdust\tpiece_areas\n")
         for r in rows:
             f.write(f"{r[0]}\t{r[1]:.3f}\t{r[2]}\n")
 
-    done = [r[0] for r in rows]
+    for old in out.glob("sheet*.png"):
+        old.unlink()
     sheets = []
-    for i in range(0, len(done), args.per_sheet):
-        chunk = done[i : i + args.per_sheet]
-        files = [out / f"seed{s}_both.png" for s in chunk]
-        sheets.append(make_sheet(files, out / f"sheet{i // args.per_sheet + 1}.png", labels=[f"seed {s}" for s in chunk]))
+    for i in range(0, len(rows), args.per_sheet):
+        chunk = rows[i : i + args.per_sheet]
+        files = [out / f"seed{r[0]}_both.png" for r in chunk]
+        labels = [f"seed {r[0]}  (dust {r[1]:.3f})" for r in chunk]
+        sheets.append(make_sheet(files, out / f"sheet{i // args.per_sheet + 1}.png", labels=labels))
     print(f"wrote {out}/summary.tsv and {len(sheets)} contact sheet(s): " + ", ".join(p.name for p in sheets))
 
 
