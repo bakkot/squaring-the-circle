@@ -219,8 +219,24 @@ def match(sq, disk, T, shuffle_seed=None, wrap=False):
     matchL = -np.ones(n, np.int64)
     matchR = -np.ones(n, np.int64)
     _greedy(adj, matchL, matchR)
+    greedy = matchL.copy()
     deficiency = _hopcroft_karp(adj, matchL, matchR)
-    return deficiency, adj, matchL, sy, sx
+    return deficiency, adj, matchL, sy, sx, greedy
+
+
+def piece_stats(adj, matchL, greedy):
+    """(dust, areas): dust is the fraction of pixels whose assignment Hopcroft-Karp
+    changed or filled in after the greedy pass (these form the noisy, often
+    stripy texture); areas are the piece areas as fractions of the total."""
+    n, k = adj.shape
+    which = np.argmax(adj == matchL[:, None], axis=1)
+    return (matchL != greedy).mean(), np.bincount(which, minlength=k) / n
+
+
+def cost(adj, matchL, greedy, balance):
+    dust, areas = piece_stats(adj, matchL, greedy)
+    imbalance = 0.5 * np.abs(areas - 1 / len(areas)).sum()  # 0 = all equal
+    return dust + balance * imbalance
 
 
 # ---------------------------------------------------------------------------
@@ -231,42 +247,58 @@ def to_pixels(Tf, M):
     return [(int(round(a * M)), int(round(b * M))) for a, b in Tf]
 
 
-def hill_climb(M, frac, Tf, rng, iters, step_frac, log, label, wrap):
+def hill_climb(M, frac, Tf, rng, iters, step_frac, log, label, wrap, seed, balance=None):
+    """Randomly nudge (or reorder) translations, keeping changes that don't make
+    things worse. Minimises the matching deficiency; with balance given, keeps
+    going after reaching an exact solution, minimising cost() among exact ones."""
     sq, disk = make_shapes(M, frac)
-    cur = match(sq, disk, to_pixels(Tf, M), wrap=wrap)[0]
-    log(f"  [{label} M={M}] start deficiency {cur}")
+
+    def score(Tf):
+        d, adj, matchL, _, _, greedy = match(sq, disk, to_pixels(Tf, M), seed, wrap)
+        return (d, cost(adj, matchL, greedy, balance) if balance is not None else 0.0)
+
+    cur = score(Tf)
+    log(f"  [{label} M={M}] start deficiency {cur[0]}")
     for it in range(iters):
-        if cur == 0:
+        if balance is None and cur[0] == 0:
             break
         T2 = [list(t) for t in Tf]
-        i = rng.integers(len(T2))
-        step = step_frac * rng.random()
-        T2[i][0] += rng.uniform(-step, step)
-        T2[i][1] += rng.uniform(-step, step)
-        d = match(sq, disk, to_pixels(T2, M), wrap=wrap)[0]
-        if d <= cur:
-            if d < cur:
-                log(f"  [{label} M={M}] iter {it}: deficiency {d}")
-            Tf, cur = T2, d
-    return Tf, cur
+        if balance is not None and rng.random() < 0.15:
+            # Swap greedy priority of two translations.
+            a, b = rng.choice(len(T2), 2, replace=False)
+            T2[a], T2[b] = T2[b], T2[a]
+        else:
+            i = rng.integers(len(T2))
+            step = step_frac * rng.random()
+            T2[i][0] += rng.uniform(-step, step)
+            T2[i][1] += rng.uniform(-step, step)
+        new = score(T2)
+        if new <= cur:
+            if new < cur:
+                log(f"  [{label} M={M}] iter {it}: deficiency {new[0]}"
+                    + (f", cost {new[1]:.3f}" if balance is not None else ""))
+            Tf, cur = T2, new
+    return Tf, cur[0]
 
 
-def find_translations(M, frac, k, seed, log, wrap, search_M=200, max_restarts=50):
+def find_translations(M, frac, k, seed, log, wrap, search_M=200, balance=1.0, opt_iters=300, max_restarts=50):
     search_M = min(search_M, M)
     rng = np.random.default_rng(seed)
     # In the plane the shapes share a centre, so only short translations are useful.
     r0, step0 = (0.5, 0.15) if wrap else (0.15, 0.05)
     for restart in range(max_restarts):
         Tf = rng.uniform(-r0, r0, size=(k, 2)).tolist()
-        Tf, d = hill_climb(search_M, frac, Tf, rng, 400, step0, log, f"search #{restart}", wrap)
+        Tf, d = hill_climb(search_M, frac, Tf, rng, 400, step0, log, f"search #{restart}", wrap, seed)
         if d != 0:
             continue
+        if opt_iters:
+            Tf, d = hill_climb(search_M, frac, Tf, rng, opt_iters, step0 / 2, log, "optimise", wrap, seed, balance)
         # Scale up, refining with small steps at successively finer grids.
         ok = True
         res = search_M
         while res < M:
             res = min(M, res * 2)
-            Tf, d = hill_climb(res, frac, Tf, rng, 200, 4.0 / res, log, "refine", wrap)
+            Tf, d = hill_climb(res, frac, Tf, rng, 200, 4.0 / res, log, "refine", wrap, seed)
             if d != 0:
                 ok = False
                 break
@@ -427,7 +459,10 @@ def main():
     ap.add_argument("--search-grid", type=int, default=200,
                     help="grid used for the initial hill-climb (then refined by doubling up to --grid)")
     ap.add_argument("--translations", help="JSON list of [dy, dx] pairs as fractions of the grid; skips the search")
-    ap.add_argument("--keep-order", action="store_true", help="don't reorder translations by greedy piece size")
+    ap.add_argument("--balance", type=float, default=1.0,
+                    help="when optimising, weight of piece-area evenness vs. less dust (0 = only reduce dust)")
+    ap.add_argument("--optimise", type=int, default=300, metavar="ITERS",
+                    help="hill-climbing iterations spent improving an exact solution (0 = take the first one)")
     ap.add_argument("--scan-order", action="store_true", help="process pixels in scan order (streaky texture)")
     ap.add_argument("--scale", type=int, default=1, help="nearest-neighbour upscale factor for the output")
     ap.add_argument("--pad", type=int, default=None, help="margin in grid pixels (default: 4%% of grid)")
@@ -452,19 +487,13 @@ def main():
     else:
         log(f"searching for {k} translations (grid {M}, frac {frac}, seed {args.seed}, "
             f"{'torus' if wrap else 'plane'})...")
-        Tf = find_translations(M, frac, k, args.seed, log, wrap, args.search_grid)
+        Tf = find_translations(M, frac, k, args.seed, log, wrap, args.search_grid, args.balance, args.optimise)
     if len(colors) < k:
         raise SystemExit(f"need at least {k} colours")
     sq, disk = make_shapes(M, frac)
-    if not args.keep_order:
-        # Biggest overlap first, so the first colour gets the largest coherent piece.
-        def overlap(t):
-            ty, tx = to_pixels([t], M)[0]
-            return (sq & np.roll(disk, (-ty, -tx), axis=(0, 1))).sum()
-        Tf = sorted(Tf, key=overlap, reverse=True)
     T = to_pixels(Tf, M)
 
-    deficiency, adj, matchL, sy, sx = match(sq, disk, T, None if args.scan_order else args.seed, wrap)
+    deficiency, adj, matchL, sy, sx, greedy = match(sq, disk, T, None if args.scan_order else args.seed, wrap)
     if deficiency:
         raise SystemExit(f"these translations leave {deficiency} pixels unmatched at grid {M}")
     # Independent check: every square pixel moves by one of the T, and the images
@@ -479,7 +508,17 @@ def main():
     assert (adj[np.arange(len(sy)), which] == matchL).all()
     assert (hits[disk] == 1).all() and hits[~disk].sum() == 0, "not a bijection onto the disk!"
     log(f"verified exact {k}-piece decomposition of {len(sy)} pixels ({time.time() - t0:.1f}s)")
+    dust, areas = piece_stats(adj, matchL, greedy)
+    log(f"dust {dust:.3f}, piece areas " + " ".join(f"{a:.2f}" for a in sorted(areas, reverse=True)))
     log("translations (fractions of grid): " + json.dumps([[round(a, 6), round(b, 6)] for a, b in Tf]))
+
+    # Relabel pieces largest-first, so colours and animation order follow area
+    # (the order above is the greedy priority, needed to reproduce the result).
+    rank = np.argsort(-areas, kind="stable")
+    relabel = np.empty(k, np.int64)
+    relabel[rank] = np.arange(k)
+    which = relabel[which]
+    T = [T[r] for r in rank]
 
     pad = args.pad if args.pad is not None else max(1, M // 25)
     lay = layout(M, sq, disk, sy, sx, which, T, pad)
