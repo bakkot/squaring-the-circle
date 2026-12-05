@@ -14,7 +14,7 @@ k candidate disk pixels). Two ways to choose among the many solutions:
     entropy-regularised transport problem with equal-ish piece areas and a pull
     towards per-piece anchor points, solved by Sinkhorn iterations, plus a
     neighbour-agreement term), then round it to an exact bijection. Gives
-    coherent, blobby pieces with little dust; see the "Flow method" section.
+    coherent, blobby pieces with little dust; details in the "Flow method" comments in the code.
   --method greedy: seed greedily in translation order (big coherent pieces),
     then repair with Hopcroft-Karp, whose augmenting paths give the shredded,
     often stripy, texture. Closer to the look of the Quanta animation.
@@ -703,7 +703,7 @@ def main():
     ap.add_argument("--torus", action="store_true",
                     help="let translations wrap around the grid (a torus, as in the actual proofs); "
                          "pieces then don't move rigidly on screen")
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0, help="random seed for the translation search")
     ap.add_argument("--search-grid", type=int, default=200,
                     help="grid used for the initial hill-climb (then refined by doubling up to --grid)")
     ap.add_argument("--translations", help="JSON list of [dy, dx] pairs as fractions of the grid; skips the search")
@@ -737,11 +737,11 @@ def main():
                     help="named colour scheme (background and piece colours); --bg/--colors override it")
     ap.add_argument("--bg", help="background colour (default: from --palette)")
     ap.add_argument("--colors", help="comma-separated hex colours, one per piece (default: from --palette)")
-    ap.add_argument("--outdir", default="out")
-    ap.add_argument("--prefix", default="")
+    ap.add_argument("--outdir", default="out", help="where to write the PNGs (default: out)")
+    ap.add_argument("--prefix", default="", help="prefix for output file names, e.g. seed7_")
     ap.add_argument("--no-png", action="store_true", help="skip the still images")
     ap.add_argument("--animate", metavar="PATH", help="also write an animation (e.g. out/anim.mp4, via ffmpeg)")
-    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--fps", type=int, default=30, help="animation frame rate (default: 30)")
     ap.add_argument("--move-time", type=float, default=1.1, help="seconds each piece takes to slide over")
     args = ap.parse_args()
 

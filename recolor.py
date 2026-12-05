@@ -39,12 +39,12 @@ def recolor(img, src, dst):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("indir")
-    ap.add_argument("--out", default="out/palettes")
-    ap.add_argument("--from", dest="src", default="quanta", choices=list(PALETTES))
+    ap.add_argument("indir", help="folder of images rendered with the --from palette, e.g. out/batch")
+    ap.add_argument("--out", default="out/palettes", help="writes <out>/<palette>/... (default: out/palettes)")
+    ap.add_argument("--from", dest="src", default="quanta", choices=list(PALETTES), help="palette the input images use (default: quanta)")
     ap.add_argument("--palettes", help="comma-separated names (default: all except --from)")
     ap.add_argument("--seeds", help="comma-separated seed numbers (default: all)")
-    ap.add_argument("--glob", default="*_both.png")
+    ap.add_argument("--glob", default="*_both.png", help="which files to recolour (default: *_both.png)")
     args = ap.parse_args()
 
     names = args.palettes.split(",") if args.palettes else [p for p in PALETTES if p != args.src]

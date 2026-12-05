@@ -1,6 +1,9 @@
 """Experiments in cleaning up "dust" (small specks) for wall-art renders.
 
-  uv run python cleanup.py out/sweep/k7/seed1.log --palette harvest --grid 800 --outdir out/clean
+  uv run python cleanup.py out/batch/seed1.log --palette harvest --grid 800 --outdir out/clean
+
+The log is the stderr of an earlier squaring.py run (batch.py saves these); use
+the same --grid that run used so the picture matches.
 
 Writes one *_both.png per method:
   raw          the normal output
@@ -17,7 +20,7 @@ size; it only needs the colours), e.g. a large print render. --min-size is in
 pixels of that image: scale it with the grid squared (6 at grid 800 ~ 600 at 8000).
 Writes a PNG and an LZW TIFF with an embedded sRGB profile.
 
-  uv run python cleanup.py --image out/print/seed1_harvest_print.png --palette harvest \
+  uv run python cleanup.py --image out/print/seed1_harvest_print.png --palette harvest \\
       --min-size 600 --out out/print/seed1_harvest_clean600
 """
 
@@ -151,17 +154,17 @@ def filter_image(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("log_path", nargs="?")
+    ap.add_argument("log_path", nargs="?", help="log of an earlier squaring.py run (for the translations)")
     ap.add_argument("--image", help="filter this rendered image instead of solving from a log")
     ap.add_argument("--out", help="--image: output path without extension")
-    ap.add_argument("--grid", type=int, default=800)
-    ap.add_argument("--palette", default="harvest", choices=list(PALETTES))
-    ap.add_argument("--outdir", default="out/clean")
-    ap.add_argument("--prefix", default="")
+    ap.add_argument("--grid", type=int, default=800, help="grid to solve at (default: 800)")
+    ap.add_argument("--palette", default="harvest", choices=list(PALETTES), help="palette to render in, or that --image uses (default: harvest)")
+    ap.add_argument("--outdir", default="out/clean", help="where to write <method>_both.png (default: out/clean)")
+    ap.add_argument("--prefix", default="", help="prefix for output file names")
     ap.add_argument("--min-size", type=int, default=None, help="speck size in pixels (default: grid^2 / 16000)")
-    ap.add_argument("--rounds", type=int, default=8)
-    ap.add_argument("--stay", type=float, default=0.3, help="exact: cost of changing a pixel's piece per round")
-    ap.add_argument("--methods", default="raw,exact,paired,independent,exact+paired")
+    ap.add_argument("--rounds", type=int, default=8, help="exact: maximum re-solving rounds (default: 8)")
+    ap.add_argument("--stay", type=float, default=0.3, help="exact: cost of changing a pixel's piece per round (default: 0.3)")
+    ap.add_argument("--methods", default="raw,exact,paired,independent,exact+paired", help="comma-separated subset of: raw, exact, paired, independent, exact+paired (default: all)")
     args = ap.parse_args()
     if args.image:
         return filter_image(args)

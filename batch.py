@@ -44,10 +44,10 @@ def main():
         argv, passthrough = argv[:i], argv[i + 1 :]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("seeds", help="e.g. 1-100 or 3,7,20-30")
-    ap.add_argument("--grid", type=int, default=1200)
-    ap.add_argument("--outdir", default="out/batch")
+    ap.add_argument("--grid", type=int, default=1200, help="grid for every run (default: 1200)")
+    ap.add_argument("--outdir", default="out/batch", help="output folder (default: out/batch)")
     ap.add_argument("--jobs", type=int, default=None, help="parallel runs (default: cores / 4)")
-    ap.add_argument("--per-sheet", type=int, default=12)
+    ap.add_argument("--per-sheet", type=int, default=12, help="seeds per contact sheet (default: 12)")
     args = ap.parse_args(argv)
 
     seeds = parse_seeds(args.seeds)

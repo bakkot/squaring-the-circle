@@ -1,10 +1,12 @@
 """Tile *_both.png images into labelled contact sheets.
 
   uv run python contact_sheet.py out/seeds            # -> out/seeds/contact_sheet.png
+  uv run python contact_sheet.py out/seeds 4 --bg '#f0e7d6'
+
+batch.py and recolor.py make sheets automatically; this is for other folders.
 """
 
 import re
-import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -37,9 +39,14 @@ def make_sheet(files, out, cols=3, width=800, labels=None, bg="black"):
 
 
 if __name__ == "__main__":
-    d = Path(sys.argv[1])
-    cols = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dir", help="folder containing *both.png images")
+    ap.add_argument("cols", nargs="?", type=int, default=3, help="images per row (default: 3)")
+    ap.add_argument("--bg", default="black", help="sheet background colour (default: black)")
+    args = ap.parse_args()
+    d = Path(args.dir)
     files = sorted(d.glob("*both.png"), key=natural_key)
     if not files:
         raise SystemExit(f"no *both.png files in {d}")
-    print(make_sheet(files, d / "contact_sheet.png", cols))
+    print(make_sheet(files, d / "contact_sheet.png", args.cols, bg=args.bg))
