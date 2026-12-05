@@ -2,7 +2,7 @@
 
 ![A square and a disk of equal area, each cut into the same seven coloured pieces](out.png)
 
-**This readme and repo are entirely vibecoded.**
+**This readme and repo are entirely vibecoded.** I (bakkot) make no representations as to its quality. But I do like the pretty pictures!
 
 A square cut into a handful of pieces that translate (no rotation, no flipping) to
 form a disk of the same area, in the style of the
