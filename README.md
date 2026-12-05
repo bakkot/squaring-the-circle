@@ -7,8 +7,10 @@
 A square cut into a handful of pieces that translate (no rotation, no flipping) to
 form a disk of the same area, in the style of the
 [Quanta Magazine animation](https://www.quantamagazine.org/an-ancient-geometry-problem-falls-to-new-mathematical-techniques-20220208/) about Tarski's
-circle-squaring problem (see e.g. Marks–Unger, "Borel Circle Squaring",
-[arXiv:1612.05833](https://arxiv.org/abs/1612.05833)). In the real theorem the
+circle-squaring problem. That article was prompted by Máthé–Noel–Pikhurko,
+"Circle Squaring with Pieces of Small Boundary and Low Borel Complexity"
+([arXiv:2202.01412](https://arxiv.org/abs/2202.01412)); see also Marks–Unger,
+"Borel Circle Squaring" ([arXiv:1612.05833](https://arxiv.org/abs/1612.05833)). In the real theorem the
 pieces are infinitely intricate sets that can't be drawn; here everything is
 pixels, so the pieces are ordinary (if ragged) sets.
 
