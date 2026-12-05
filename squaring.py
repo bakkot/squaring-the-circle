@@ -38,6 +38,12 @@ Usage:
   # Run many seeds and browse contact sheets (see batch.py --help)
   uv run python batch.py 1-100
 
+  # Light-background colour schemes for prints: --palette quanta (default,
+  # black), quanta-light, matisse, bauhaus, morandi, ocean,
+  # velvet, library, harvest. To preview other
+  # palettes on images you already have, without re-solving, see recolor.py.
+  uv run python squaring.py --grid 3000 --from-log out/batch/seed7.log --palette matisse
+
   --grid sets the detail (pixel count of the underlying grid); --scale enlarges
   the output with nearest-neighbour scaling, so images can be arbitrarily large
   and stay crisp. Translations are stored as fractions of the grid, so a set found
@@ -57,19 +63,38 @@ import numpy as np
 from numba import njit, prange
 from PIL import Image
 
-# Colours roughly matching the animation.
-PALETTE = [
-    "#4fe04a",  # green
-    "#3aa8f0",  # light blue
-    "#f2604a",  # red/orange
-    "#f8e6ae",  # cream
-    "#7a2a08",  # brown
-    "#3434e6",  # dark blue
-    "#e04ac8",  # magenta (only used if k > 6)
-    "#f0c020",  # yellow
-    "#20c0b0",  # teal
-    "#a070f0",  # violet
-]
+# Named palettes: (background, piece colours). "quanta" roughly matches the
+# animation; the others are for prints on a light background. Pieces take
+# colours in translation order, so k pieces use the first k colours.
+PALETTES = {
+    "quanta": ("#000000", ["#4fe04a", "#3aa8f0", "#f2604a", "#f8e6ae", "#7a2a08", "#3434e6",
+                           "#e04ac8", "#f0c020", "#20c0b0", "#a070f0"]),
+    # Original colours on paper, with the cream piece swapped for yellow.
+    "quanta-light": ("#f4f0e6", ["#4fe04a", "#3aa8f0", "#f2604a", "#f0c020", "#7a2a08", "#3434e6",
+                                 "#e04ac8", "#20c0b0"]),
+    # Paper cut-outs: cobalt, vermilion, lemon, leaf, pink, black, sky.
+    "matisse": ("#f4efe4", ["#1d4e9e", "#e2472f", "#f2c230", "#3f8f4e", "#f08fa8", "#1e1e1e",
+                            "#79b8dc", "#d9702b"]),
+    # Primaries plus a few supporting colours, on warm cream.
+    "bauhaus": ("#efe8d8", ["#c8352b", "#e8b221", "#234e8c", "#222222", "#8c8c86", "#8fb8d8",
+                            "#2f7f7a", "#9a4f7a"]),
+    # Muted, dusty colours.
+    "morandi": ("#ece6dc", ["#b8613f", "#cf9a8e", "#c9a043", "#7e8a55", "#86a2b6", "#6b4559",
+                            "#2e5b5f", "#a3a08f"]),
+    # Rich earth tones, chosen to sit beside green velvet: oxblood, rust,
+    # mustard, forest, deep teal, chocolate, camel.
+    "velvet": ("#efe6d4", ["#6e1f24", "#b5532a", "#d49a2a", "#2f5a3c", "#1f4a5a", "#4a2e1f",
+                           "#c9a77a", "#7f9a9a"]),
+    # Old library: burgundy, ochre, bottle green, navy, tobacco, espresso, verdigris.
+    "library": ("#ece2cc", ["#7a2430", "#c08a2e", "#244636", "#23395b", "#8a5a2b", "#3a2a22",
+                            "#7f9a9a", "#c9a77a"]),
+    # Autumnal: brick, pumpkin, mustard, olive, deep teal, aubergine, slate blue.
+    "harvest": ("#f0e7d6", ["#8c2f1b", "#c7742b", "#e0b048", "#5d6b2f", "#264e4a", "#5a2a3a",
+                            "#4f6d7a", "#7f9a9a"]),
+    # Blues and greens with coral and sand accents.
+    "ocean": ("#f1ece0", ["#1b2a4a", "#3a6fb0", "#8fb5dc", "#2f7d7a", "#9fd0bc", "#e07a5f",
+                          "#e8b860", "#6b5b95"]),
+}
 
 
 def hex_rgb(h):
@@ -708,8 +733,10 @@ def main():
     ap.add_argument("--scan-order", action="store_true", help="greedy: process pixels in scan order (streaky texture)")
     ap.add_argument("--scale", type=int, default=1, help="nearest-neighbour upscale factor for the output")
     ap.add_argument("--pad", type=int, default=None, help="margin in grid pixels (default: 4%% of grid)")
-    ap.add_argument("--bg", default="#000000")
-    ap.add_argument("--colors", help="comma-separated hex colours, one per piece")
+    ap.add_argument("--palette", choices=list(PALETTES), default="quanta",
+                    help="named colour scheme (background and piece colours); --bg/--colors override it")
+    ap.add_argument("--bg", help="background colour (default: from --palette)")
+    ap.add_argument("--colors", help="comma-separated hex colours, one per piece (default: from --palette)")
     ap.add_argument("--outdir", default="out")
     ap.add_argument("--prefix", default="")
     ap.add_argument("--no-png", action="store_true", help="skip the still images")
@@ -720,7 +747,8 @@ def main():
 
     log = lambda msg: print(msg, file=sys.stderr, flush=True)
     M, frac, k, wrap = args.grid, args.frac, args.pieces, args.torus
-    colors = args.colors.split(",") if args.colors else PALETTE
+    colors = args.colors.split(",") if args.colors else PALETTES[args.palette][1]
+    args.bg = args.bg or PALETTES[args.palette][0]
 
     t0 = time.time()
     if args.from_log:
