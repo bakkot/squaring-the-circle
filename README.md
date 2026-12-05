@@ -11,6 +11,13 @@ pieces are ordinary (if ragged) sets.
 
 The picture above is seed 1 with seven pieces in the `harvest` palette, at grid
 800, with specks smaller than 6 pixels filled in (see [Dust cleanup](#dust-cleanup)).
+To reproduce it exactly:
+
+```sh
+uv run python squaring.py --grid 800 --pieces 7 --seed 1 --max-dust 1 --palette harvest 2> out/seed1.log
+uv run python cleanup.py out/seed1.log --palette harvest --min-size 6 --methods independent --outdir out/clean
+cp out/clean/independent_both.png out.png
+```
 
 ## How it works
 
