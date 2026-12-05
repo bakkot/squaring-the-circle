@@ -1,11 +1,13 @@
-# Squaring the circle, in pixels
+# Squaring the circle
 
 ![A square and a disk of equal area, each cut into the same seven coloured pieces](out.png)
 
-A square cut into a handful of pieces that slide (no rotation, no flipping) to
+**This readme and repo are entirely vibecoded.**
+
+A square cut into a handful of pieces that translate (no rotation, no flipping) to
 form a disk of the same area, in the style of the
 [Quanta Magazine animation](https://www.quantamagazine.org/an-ancient-geometry-problem-falls-to-new-mathematical-techniques-20220208/) about Tarski's
-circle-squaring problem (see e.g. Łyczek–Máthé–Pikhurko, arXiv:1612.05833). The
+circle-squaring problem (see e.g. Łyczek–Máthé–Pikhurko, [arXiv:1612.05833](https://arxiv.org/abs/1612.05833)). The
 real theorem needs non-measurable pieces; here everything is pixels, so the
 pieces are ordinary (if ragged) sets.
 
